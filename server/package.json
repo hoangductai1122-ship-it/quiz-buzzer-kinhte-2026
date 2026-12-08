@@ -1,0 +1,16 @@
+{
+  "name": "quiz-buzzer-server",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Real-time Quiz Buzzer Backend (Express + Socket.IO)",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node --watch index.js",
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
+}

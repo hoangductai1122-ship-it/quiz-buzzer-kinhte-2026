@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: quiz-buzzer-kinhte-2026
+    runtime: node
+    plan: free
+    buildCommand: npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/info
+    envVars:
+      - key: EVENT_ROOM_CODE
+        value: KT2026
