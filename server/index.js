@@ -866,6 +866,10 @@ io.on('connection', (socket) => {
     let label = typeof data.label === 'string' ? data.label : '';
 
     // Auto-apply official rulebook durations if not explicitly overridden
+    if (comp.phase === 'PART2_FINISH') {
+      comp.part2.stage = 'STEAL_OPEN';
+    }
+
     if (durationSec === 0) {
       if (comp.phase === 'PART1_INSIGHT') {
         const isRebound = comp.part1.lockedOutSessionIds.length > 0;
@@ -874,7 +878,6 @@ io.on('connection', (socket) => {
       } else if (comp.phase === 'PART2_FINISH') {
         durationSec = 5;
         label = 'Giành quyền trả lời (5s)';
-        comp.part2.stage = 'STEAL_OPEN';
       }
     }
 

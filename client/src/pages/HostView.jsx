@@ -159,7 +159,7 @@ export default function HostView() {
     emitHost('host:reset');
   }, [emitHost]);
 
-  // Keyboard shortcuts: Space = Unlock, R = Reset, L = Lock
+  // Keyboard shortcuts: Space = Unlock (guarded against accidental overwrite), R = Reset, L = Lock
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName?.toLowerCase();
@@ -167,7 +167,14 @@ export default function HostView() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        handleUnlock();
+        const isAlreadyOpen = roomState?.status === 'READY';
+        const hasActiveTeam = Boolean(roomState?.activeWinner);
+        const isPart2MainThinking =
+          roomState?.competition?.phase === 'PART2_FINISH' &&
+          roomState?.competition?.part2?.stage === 'MAIN_THINKING';
+        if (!isAlreadyOpen && !hasActiveTeam && !isPart2MainThinking) {
+          handleUnlock();
+        }
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         handleReset();
@@ -178,7 +185,7 @@ export default function HostView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUnlock, handleReset, handleLock]);
+  }, [handleUnlock, handleReset, handleLock, roomState]);
 
   const handleNewRoom = () => {
     if (!window.confirm('Tạo phòng mới sẽ ngắt kết nối phòng hiện tại. Bạn chắc chắn chứ?')) return;
