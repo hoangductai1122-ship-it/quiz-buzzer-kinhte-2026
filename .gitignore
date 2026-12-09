@@ -6,4 +6,6 @@ dist/
 *.log
 server/event_state.json
 server/event_state.json.tmp
+SLIDE/
+
 
