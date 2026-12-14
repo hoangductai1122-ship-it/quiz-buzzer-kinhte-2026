@@ -227,7 +227,7 @@ export default function PlayerView() {
   const isPart1 = comp?.phase === 'PART1_INSIGHT';
   const isPart2 = comp?.phase === 'PART2_FINISH';
   const isEliminatedPart1 = Boolean(isPart1 && me?.isEliminatedPart1);
-  const isLockedOutCurrentQ = Boolean(isPart1 && me?.isLockedOutCurrentQ);
+  const isLockedOutCurrentQ = Boolean((isPart1 || isPart2) && me?.isLockedOutCurrentQ);
   const isPart2MainTeam = Boolean(isPart2 && me?.isPart2MainTeam);
 
   let visualState = 'LOCKED';
@@ -300,8 +300,11 @@ export default function PlayerView() {
 
   const handleBuzzPointerDown = (e) => {
     e.preventDefault();
+    const fsMode =
+      roomState?.settings?.falseStartMode ||
+      (roomState?.settings?.falseStartPenalty ? 'PENALTY_2S' : 'IGNORE');
     const canSendEarlyTap =
-      visualState === 'LOCKED' && roomState?.settings?.falseStartPenalty && !firstWinner;
+      visualState === 'LOCKED' && fsMode !== 'IGNORE' && !firstWinner;
 
     if (visualState !== 'READY' && !canSendEarlyTap) return;
     sendBuzz('QUESTION');

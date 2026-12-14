@@ -67,7 +67,7 @@ function createInitialCompetitionState() {
       questionIndex: 0, // 0 | 1 | 2
       starActive: false,
       starUsedBy: [], // Mỗi đội chỉ có duy nhất 1 Ngôi sao hy vọng
-      stage: 'IDLE', // 'IDLE' | 'MAIN_THINKING' | 'STEAL_WAIT' | 'STEAL_OPEN' | 'STEAL_BUZZED'
+      stage: 'IDLE', // 'IDLE' | 'MAIN_THINKING' | 'STEAL_WAIT' | 'STEAL_OPEN' | 'STEAL_BUZZED' | 'QUESTION_DONE'
     },
     timer: {
       active: false,
@@ -147,6 +147,7 @@ function createRoomObject(code, hostToken, hostSocketId) {
     settings: {
       mode: 'SINGLE', // Default SINGLE for Game On (strict first buzz lock per rules)
       falseStartPenalty: true,
+      falseStartMode: 'PENALTY_2S', // 'PENALTY_2S' | 'LOCKOUT_ROUND' | 'IGNORE'
       penaltyDurationMs: 2000,
       maxQueueSize: 0,
       publicBaseUrl: '',
@@ -195,6 +196,26 @@ function startRoomTimer(room, durationSec, label, autoLockOnExpire = true, onExp
 
     if (autoLockOnExpire && currentRoom.status === 'READY') {
       currentRoom.status = 'LOCKED';
+      if (currentRoom.competition.phase === 'PART2_FINISH') {
+        currentRoom.competition.part2.stage = 'QUESTION_DONE';
+        setNotice(
+          currentRoom,
+          'info',
+          'HẾT 5 GIÂY GIÀNH QUYỀN TRẢ LỜI',
+          'Không có đội nào bấm chuông — Mời chuyển sang câu hỏi tiếp theo!'
+        );
+      } else if (currentRoom.competition.phase === 'PART1_INSIGHT') {
+        const hadWrongBefore = currentRoom.competition.part1.lockedOutSessionIds.length > 0;
+        if (hadWrongBefore) {
+          currentRoom.competition.part1.chooserSessionId = null;
+        }
+        setNotice(
+          currentRoom,
+          'info',
+          'HẾT THỜI GIAN BẤM CHUÔNG',
+          'Không có đội trả lời đúng — Mảnh ghép tạm đóng (Bốc thăm đội chọn mảnh tiếp theo nếu cả 4 đội không trả lời được)'
+        );
+      }
     }
     if (typeof onExpire === 'function') {
       onExpire(currentRoom);
@@ -670,13 +691,16 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // --- RULE CHECK 3: Part 1 Locked out on current question (answered wrong) ---
-    if (comp.phase === 'PART1_INSIGHT' && comp.part1.lockedOutSessionIds.includes(sessionId)) {
+    // --- RULE CHECK 3: Locked out on current question (answered wrong or false-start disqualified) ---
+    if (
+      (comp.phase === 'PART1_INSIGHT' || comp.phase === 'PART2_FINISH') &&
+      comp.part1.lockedOutSessionIds.includes(sessionId)
+    ) {
       if (typeof ack === 'function') {
         ack({
           ok: false,
           reason: 'locked_out_question',
-          message: 'Đội bạn đã trả lời sai câu mảnh ghép này nên không thể bấm lại.',
+          message: 'Đội bạn đã mất quyền bấm chuông ở câu hỏi hiện tại.',
         });
       }
       return;
@@ -696,7 +720,28 @@ io.on('connection', (socket) => {
 
     // --- STANDARD BUZZ VALIDATION (False Start / Locked / Penalty / Anti-Spam) ---
     if (room.status === 'LOCKED') {
-      if (room.settings.falseStartPenalty) {
+      const fsMode = room.settings.falseStartMode || (room.settings.falseStartPenalty ? 'PENALTY_2S' : 'IGNORE');
+      if (fsMode === 'LOCKOUT_ROUND') {
+        if (!comp.part1.lockedOutSessionIds.includes(sessionId)) {
+          comp.part1.lockedOutSessionIds.push(sessionId);
+          setNotice(
+            room,
+            'wrong',
+            `${player.name} BẤM TRƯỚC HIỆU LỆNH MC`,
+            'Phạm quy bấm trước khi MC nói dứt câu hiệu lệnh — Mất quyền bấm ở lượt này!'
+          );
+          broadcastRoomState(room, 'false_start_lockout');
+        }
+        if (typeof ack === 'function') {
+          ack({
+            ok: false,
+            reason: 'false_start',
+            message: 'Phạm quy bấm trước khi MC dứt hiệu lệnh! Bạn mất quyền ở câu này.',
+          });
+        }
+        return;
+      }
+      if (fsMode === 'PENALTY_2S' && room.settings.falseStartPenalty) {
         if (!player.flaggedEarlyTap) {
           player.flaggedEarlyTap = true;
           broadcastRoomState(room, 'false_start_flagged');
@@ -856,32 +901,70 @@ io.on('connection', (socket) => {
     }
   }
 
-  // 6. STANDARD HOST CONTROLS: Unlock / Lock / Reset / Next Turn / Settings / Score / Kick
+  // 6. STANDARD HOST CONTROLS: Unlock / Open Reading-Video / Lock / Reset / Next Turn
   socket.on('host:unlock', (data = {}) => {
     const room = verifyHost(data.roomCode, data.hostToken);
     if (!room) return;
 
     const comp = room.competition;
-    let durationSec = Number(data.durationSec) || 0;
+    const noTimer = Boolean(data.noTimer); // Used in Part 1 while MC is reading / video is playing!
+    let durationSec = noTimer ? 0 : Number(data.durationSec) || 0;
     let label = typeof data.label === 'string' ? data.label : '';
 
-    // Auto-apply official rulebook durations if not explicitly overridden
     if (comp.phase === 'PART2_FINISH') {
       comp.part2.stage = 'STEAL_OPEN';
     }
 
-    if (durationSec === 0) {
+    if (!noTimer && durationSec === 0) {
       if (comp.phase === 'PART1_INSIGHT') {
         const isRebound = comp.part1.lockedOutSessionIds.length > 0;
         durationSec = isRebound ? 10 : 15;
-        label = isRebound ? 'Cơ hội cho các đội còn lại (10s)' : 'Bấm chuông mảnh ghép (15s)';
+        label = isRebound ? 'Cơ hội cho các đội còn lại (10s)' : 'Suy nghĩ & bấm chuông (15s)';
       } else if (comp.phase === 'PART2_FINISH') {
         durationSec = 5;
         label = 'Giành quyền trả lời (5s)';
       }
     }
 
+    // If buzzer was ALREADY open in Part 1 reading/video mode and Host hits Space to start the 15s countdown,
+    // seamlessly attach the 15s timer without wiping any existing unlocked timestamp!
+    if (!noTimer && durationSec > 0 && room.status === 'READY' && room.buzzQueue.length === 0) {
+      startRoomTimer(room, durationSec, label || `${durationSec} giây bấm chuông`, true);
+      broadcastRoomState(room, 'timer_started_on_open_buzzer');
+      return;
+    }
+
     unlockRoomBuzzer(room, durationSec, label);
+  });
+
+  // Convert a normal buzz in Part 1 into a Big Picture 10s attempt (if contestant pressed main button & declared Big Picture)
+  socket.on('host:part1_convert_to_big_picture', (data = {}) => {
+    const room = verifyHost(data.roomCode, data.hostToken);
+    if (!room || room.competition.phase !== 'PART1_INSIGHT') return;
+    const active = room.buzzQueue[room.activeTurnIndex];
+    if (!active || active.buzzType === 'BIG_PICTURE') return;
+
+    active.buzzType = 'BIG_PICTURE';
+    const openedCount = room.competition.part1.pieces.filter(Boolean).length;
+    const bonus = getBigPictureBonus(openedCount);
+
+    startRoomTimer(room, 10, `Đoán Bức Tranh (+${bonus}đ)`, false);
+    setNotice(
+      room,
+      'big_picture',
+      `${active.name} XIN ĐOÁN BỨC TRANH CHỦ ĐỀ!`,
+      `10 giây đưa ra 1 đáp án duy nhất • Thưởng +${bonus} điểm`
+    );
+    io.to(room.code).emit('room:first_buzz', {
+      buzzType: 'BIG_PICTURE',
+      winner: {
+        sessionId: active.sessionId,
+        name: active.name,
+        reactionMs: active.reactionMs,
+        buzzType: 'BIG_PICTURE',
+      },
+    });
+    broadcastRoomState(room, 'converted_to_big_picture');
   });
 
   socket.on('host:lock', (data = {}) => {
@@ -1115,13 +1198,17 @@ io.on('connection', (socket) => {
           !room.competition.part1.eliminatedSessionIds.includes(p.sessionId)
       );
 
+      if (remainingTeams.length === 0) {
+        room.competition.part1.chooserSessionId = null;
+      }
+
       setNotice(
         room,
         'wrong',
         `${player.name} TRẢ LỜI CHƯA CHÍNH XÁC`,
         remainingTeams.length > 0
           ? 'Đội mất quyền câu này • Chờ MC dứt hiệu lệnh rồi nhấn [Space] mở 10s cho các đội còn lại!'
-          : 'Không đội nào trả lời đúng — Mảnh ghép này tạm đóng!'
+          : 'Cả 4 đội chưa có đáp án đúng — Mảnh ghép tạm đóng • BTC bấm [Bốc thăm chọn mảnh] cho lượt kế tiếp!'
       );
       io.to(room.code).emit('room:judge_result', { outcome: 'wrong', points: 0 });
     }
@@ -1162,6 +1249,7 @@ io.on('connection', (socket) => {
 
     room.status = 'LOCKED';
     room.buzzQueue = [];
+    room.competition.part1.lockedOutSessionIds = [];
     clearRoomTimer(room);
     room.competition.lastNotice = null;
     broadcastRoomState(room, 'part2_updated');
@@ -1173,6 +1261,8 @@ io.on('connection', (socket) => {
 
     const p2 = room.competition.part2;
     if (!p2.mainTeamSessionId) return;
+    // Per rules: Star of Hope MUST be placed BEFORE MC reads/opens the question
+    if (p2.stage !== 'IDLE') return;
 
     // Enforce max 1 Star of Hope per team (unless toggling off before judging)
     if (!p2.starActive && p2.starUsedBy.includes(p2.mainTeamSessionId)) {
@@ -1238,7 +1328,7 @@ io.on('connection', (socket) => {
       const gained = usedStar ? basePts * 2 : basePts;
       mainTeam.score += gained;
       p2.starActive = false;
-      p2.stage = 'IDLE';
+      p2.stage = 'QUESTION_DONE';
 
       setNotice(
         room,
@@ -1257,6 +1347,7 @@ io.on('connection', (socket) => {
       p2.stage = 'STEAL_WAIT';
       room.status = 'LOCKED';
       room.buzzQueue = [];
+      room.competition.part1.lockedOutSessionIds = [];
 
       setNotice(
         room,
@@ -1310,7 +1401,7 @@ io.on('connection', (socket) => {
 
     room.buzzQueue = [];
     room.status = 'LOCKED';
-    room.competition.part2.stage = 'IDLE';
+    room.competition.part2.stage = 'QUESTION_DONE';
 
     broadcastRoomState(room, 'part2_steal_judged');
   });
@@ -1320,10 +1411,26 @@ io.on('connection', (socket) => {
     const room = verifyHost(data.roomCode, data.hostToken);
     if (!room) return;
 
-    const { mode, falseStartPenalty, penaltyDurationMs, maxQueueSize, publicBaseUrl } =
-      data.settings || {};
+    const {
+      mode,
+      falseStartPenalty,
+      falseStartMode,
+      penaltyDurationMs,
+      maxQueueSize,
+      publicBaseUrl,
+    } = data.settings || {};
     if (mode === 'QUEUE' || mode === 'SINGLE') {
       room.settings.mode = mode;
+    }
+    if (['PENALTY_2S', 'LOCKOUT_ROUND', 'IGNORE'].includes(falseStartMode)) {
+      room.settings.falseStartMode = falseStartMode;
+      room.settings.falseStartPenalty = falseStartMode === 'PENALTY_2S';
+      if (falseStartMode !== 'PENALTY_2S') {
+        for (const p of room.players.values()) {
+          p.flaggedEarlyTap = false;
+          p.penaltyUntilMs = 0;
+        }
+      }
     }
     if (typeof publicBaseUrl === 'string') {
       room.settings.publicBaseUrl = publicBaseUrl.trim().replace(/\/$/, '');

@@ -304,7 +304,7 @@ export default function ObsOverlayView() {
                 const isElimP1 =
                   comp?.phase === 'PART1_INSIGHT' && Boolean(p.isEliminatedPart1);
                 const isLockedQ =
-                  comp?.phase === 'PART1_INSIGHT' &&
+                  (comp?.phase === 'PART1_INSIGHT' || comp?.phase === 'PART2_FINISH') &&
                   !isElimP1 &&
                   Boolean(p.isLockedOutCurrentQ);
 

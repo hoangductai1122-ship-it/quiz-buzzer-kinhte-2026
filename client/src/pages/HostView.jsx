@@ -142,9 +142,9 @@ export default function HostView() {
   );
 
   const handleUnlock = useCallback(
-    (durationSec = 0, label = '') => {
+    (durationSec = 0, label = '', noTimer = false) => {
       unlockAudio();
-      emitHost('host:unlock', { durationSec, label });
+      emitHost('host:unlock', { durationSec, label, noTimer });
     },
     [emitHost]
   );
@@ -159,7 +159,7 @@ export default function HostView() {
     emitHost('host:reset');
   }, [emitHost]);
 
-  // Keyboard shortcuts: Space = Unlock (guarded against accidental overwrite), R = Reset, L = Lock
+  // Keyboard shortcuts: Space = Unlock / Start 15s timer, V = Open during Reading/Video (Part 1), R = Reset, L = Lock
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName?.toLowerCase();
@@ -167,13 +167,20 @@ export default function HostView() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        const isAlreadyOpen = roomState?.status === 'READY';
+        const isAlreadyOpenWithTimer =
+          roomState?.status === 'READY' && Boolean(roomState?.competition?.timer?.active);
         const hasActiveTeam = Boolean(roomState?.activeWinner);
         const isPart2MainThinking =
           roomState?.competition?.phase === 'PART2_FINISH' &&
           roomState?.competition?.part2?.stage === 'MAIN_THINKING';
-        if (!isAlreadyOpen && !hasActiveTeam && !isPart2MainThinking) {
+        if (!isAlreadyOpenWithTimer && !hasActiveTeam && !isPart2MainThinking) {
           handleUnlock();
+        }
+      } else if ((e.key === 'v' || e.key === 'V') && roomState?.competition?.phase === 'PART1_INSIGHT') {
+        e.preventDefault();
+        const isRebound = (roomState?.competition?.part1?.lockedOutSessionIds?.length || 0) > 0;
+        if (!isRebound && roomState?.status !== 'READY' && !roomState?.activeWinner) {
+          handleUnlock(0, 'Đang đọc câu hỏi / Chiếu video', true);
         }
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
@@ -458,7 +465,19 @@ export default function HostView() {
                       <div key={idx} className="flex flex-col gap-1">
                         <button
                           type="button"
-                          onClick={() => emitHost('host:part1_select_piece', { index: idx })}
+                          onClick={() => {
+                            if (
+                              isSpecial &&
+                              !isSelected &&
+                              part1.pieces.slice(0, 8).some((opened) => !opened)
+                            ) {
+                              const ok = window.confirm(
+                                'Lưu ý thể lệ: Mảnh ghép đặc biệt (#9) được hé mở cuối cùng.\nBạn vẫn muốn chọn Mảnh #9 ngay bây giờ chứ (ví dụ các mảnh khác đã tạm đóng)?'
+                              );
+                              if (!ok) return;
+                            }
+                            emitHost('host:part1_select_piece', { index: idx });
+                          }}
                           className={`py-2.5 px-1 rounded-xl border-2 text-center font-black text-xs transition-all ${
                             isSelected
                               ? 'border-amber-400 bg-amber-400/20 text-white'
@@ -486,21 +505,47 @@ export default function HostView() {
               </div>
 
               {/* Part 1 Buzzer Action Deck */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                {!part1IsRebound && (
+                  <button
+                    type="button"
+                    onClick={() => handleUnlock(0, 'Đang đọc câu hỏi / Chiếu video', true)}
+                    disabled={roomState?.status === 'READY' || Boolean(activeWinner)}
+                    className="py-3.5 px-3 rounded-2xl bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-slate-950 font-black text-sm flex flex-col items-center justify-center gap-0.5 shadow-lg shadow-teal-500/20"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Play className="w-4 h-4 fill-slate-950" />
+                      1. MỞ ĐỌC ĐỀ / VIDEO
+                    </span>
+                    <span className="text-[10px] font-bold opacity-85">
+                      Cho bấm sớm, chưa đếm 15s [V]
+                    </span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => handleUnlock()}
-                  disabled={roomState?.status === 'READY' || Boolean(activeWinner)}
-                  className="py-4 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-base flex flex-col items-center justify-center gap-0.5 shadow-lg shadow-emerald-500/20"
+                  disabled={
+                    (roomState?.status === 'READY' && Boolean(comp?.timer?.active)) ||
+                    Boolean(activeWinner)
+                  }
+                  className={`py-3.5 px-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-sm flex flex-col items-center justify-center gap-0.5 shadow-lg shadow-emerald-500/20 ${
+                    part1IsRebound ? 'sm:col-span-2' : ''
+                  }`}
                 >
                   <span className="flex items-center gap-1.5">
-                    <Unlock className="w-5 h-5 stroke-[2.5]" />
-                    {part1IsRebound ? 'MỞ CƯỚP QUYỀN (10s)' : 'MỞ CHUÔNG (15s)'}
-                  </span>
-                  <span className="text-[11px] font-bold opacity-80">
+                    <Unlock className="w-4 h-4 stroke-[2.5]" />
                     {part1IsRebound
-                      ? 'Sau khi MC dứt hiệu lệnh [Space]'
-                      : 'Cho phép bấm cả khi đang đọc/chiếu [Space]'}
+                      ? 'MỞ CƯỚP QUYỀN (10s)'
+                      : roomState?.status === 'READY'
+                      ? '2. BẮT ĐẦU ĐẾM 15s'
+                      : '2. MỞ & ĐẾM NGƯỢC 15s'}
+                  </span>
+                  <span className="text-[10px] font-bold opacity-85">
+                    {part1IsRebound
+                      ? 'Chỉ sau khi MC nói dứt hiệu lệnh [Space]'
+                      : 'Sau khi MC đọc/chiếu xong [Space]'}
                   </span>
                 </button>
 
@@ -508,23 +553,23 @@ export default function HostView() {
                   type="button"
                   onClick={handleLock}
                   disabled={roomState?.status === 'LOCKED'}
-                  className="py-4 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-white font-black text-base flex flex-col items-center justify-center gap-0.5"
+                  className="py-3.5 px-3 rounded-2xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 text-white font-black text-sm flex flex-col items-center justify-center gap-0.5"
                 >
                   <span className="flex items-center gap-1.5">
-                    <Lock className="w-5 h-5" /> KHÓA CHUÔNG
+                    <Lock className="w-4 h-4" /> KHÓA CHUÔNG
                   </span>
-                  <span className="text-[11px] text-slate-400">Phím tắt [L]</span>
+                  <span className="text-[10px] text-slate-400">Phím tắt [L]</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="py-4 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-base flex flex-col items-center justify-center gap-0.5"
+                  className="py-3.5 px-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm flex flex-col items-center justify-center gap-0.5"
                 >
                   <span className="flex items-center gap-1.5">
-                    <RotateCcw className="w-5 h-5 stroke-[2.5]" /> CÂU MẢNH GHÉP MỚI
+                    <RotateCcw className="w-4 h-4 stroke-[2.5]" /> CÂU MẢNH GHÉP MỚI
                   </span>
-                  <span className="text-[11px] text-rose-100">Xóa khóa câu cũ [R]</span>
+                  <span className="text-[10px] text-rose-100">Xóa khóa câu cũ [R]</span>
                 </button>
               </div>
 
@@ -555,6 +600,17 @@ export default function HostView() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2.5">
+                      {activeWinner.buzzType !== 'BIG_PICTURE' && (
+                        <button
+                          type="button"
+                          onClick={() => emitHost('host:part1_convert_to_big_picture')}
+                          title="Dùng khi thí sinh bấm nút chuông chính nhưng xin trả lời Bức tranh tổng thể"
+                          className="px-3.5 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs inline-flex items-center gap-1.5"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          Đổi sang Đoán Tranh (10s)
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => emitHost('host:part1_judge', { outcome: 'correct' })}
@@ -684,7 +740,11 @@ export default function HostView() {
               <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-slate-950/60 border border-slate-800">
                 <button
                   type="button"
-                  disabled={!part2.mainTeamSessionId || (!part2.starActive && part2MainHasUsedStar)}
+                  disabled={
+                    !part2.mainTeamSessionId ||
+                    part2.stage !== 'IDLE' ||
+                    (!part2.starActive && part2MainHasUsedStar)
+                  }
                   onClick={() => emitHost('host:part2_toggle_star')}
                   className={`px-4 py-3 rounded-xl border-2 font-black text-sm inline-flex items-center gap-2 transition-all disabled:opacity-40 ${
                     part2.starActive
@@ -697,6 +757,8 @@ export default function HostView() {
                     ? '⭐ ĐANG BẬT NGÔI SAO HY VỌNG'
                     : part2MainHasUsedStar
                     ? 'Đội này đã dùng Ngôi sao hy vọng'
+                    : part2.stage !== 'IDLE'
+                    ? 'Chỉ đặt Sao trước khi mở câu'
                     : 'Đặt Ngôi sao hy vọng (Trước khi mở câu)'}
                 </button>
 
@@ -733,6 +795,29 @@ export default function HostView() {
                   </button>
                 </div>
               </div>
+
+              {/* Quick Next-Question Prompt when current Part 2 question finishes */}
+              {part2.stage === 'QUESTION_DONE' && part2.questionIndex < 2 && (
+                <div className="rounded-2xl p-4 bg-emerald-500/15 border border-emerald-400/50 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-sm font-bold text-emerald-200">
+                    ✓ Đã hoàn tất Câu {part2.questionIndex + 1}/3. Chuyển sang câu tiếp theo của{' '}
+                    {part2MainTeam?.name || 'Đội chính'}?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      emitHost('host:part2_setup', { questionIndex: part2.questionIndex + 1 })
+                    }
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5"
+                  >
+                    <span>
+                      Sang Câu {part2.questionIndex + 2} (
+                      {(part2.packQuestions || [20, 20, 20])[part2.questionIndex + 1]}đ)
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
               {/* Step 3: 5-Second Steal Controls for the other 3 teams */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1192,34 +1277,59 @@ export default function HostView() {
           </section>
 
           {/* 3. ANTI-CHEAT SETTINGS */}
-          <section className="rounded-3xl bg-slate-900 border border-slate-800 p-5 shadow-xl">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <span className="flex items-center gap-1.5 text-sm font-bold text-white">
-                  <Settings className="w-4 h-4 text-slate-400" />
-                  Phạt bấm sớm (False Start 2s)
-                </span>
-                <span className="block text-xs text-slate-400 mt-0.5">
-                  Chống bấm trước khi MC dứt câu hiệu lệnh (khóa phạt 2s)
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  emitHost('host:update_settings', {
-                    settings: { falseStartPenalty: !roomState?.settings?.falseStartPenalty },
-                  })
-                }
-                className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 ${
-                  roomState?.settings?.falseStartPenalty ? 'bg-emerald-500' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
-                    roomState?.settings?.falseStartPenalty ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+          <section className="rounded-3xl bg-slate-900 border border-slate-800 p-5 shadow-xl space-y-3">
+            <div>
+              <span className="flex items-center gap-1.5 text-sm font-bold text-white">
+                <Settings className="w-4 h-4 text-slate-400" />
+                Xử lý bấm trước hiệu lệnh MC
+              </span>
+              <span className="block text-xs text-slate-400 mt-0.5">
+                Áp dụng cho quy định “NHƯNG chỉ sau khi MC nói dứt câu hiệu lệnh” (10s P1 &amp; 5s P2)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-1.5">
+              {[
+                {
+                  id: 'PENALTY_2S',
+                  title: 'Khóa phạt 2 giây khi mở chuông (Khuyên dùng)',
+                  desc: 'Ai chạm sớm trước hiệu lệnh sẽ bị trễ 2.0s đầu',
+                },
+                {
+                  id: 'LOCKOUT_ROUND',
+                  title: 'Phạm quy — Mất quyền ở lượt câu đó',
+                  desc: 'Ai bấm trước khi MC dứt lời bị khóa hết câu hỏi đó',
+                },
+                {
+                  id: 'IGNORE',
+                  title: 'Chỉ bỏ qua cú bấm sớm',
+                  desc: 'Không ăn chuông khi đang khóa, mở chuông phải bấm lại',
+                },
+              ].map((opt) => {
+                const currentMode =
+                  roomState?.settings?.falseStartMode ||
+                  (roomState?.settings?.falseStartPenalty ? 'PENALTY_2S' : 'IGNORE');
+                const active = currentMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      emitHost('host:update_settings', {
+                        settings: { falseStartMode: opt.id },
+                      })
+                    }
+                    className={`p-2.5 rounded-xl border text-left transition-all ${
+                      active
+                        ? 'bg-emerald-500/15 border-emerald-400 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{opt.title}</div>
+                    <div className="text-[10px] opacity-80">{opt.desc}</div>
+                  </button>
+                );
+              })}
             </div>
           </section>
         </div>
