@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Bell,
+  Lock,
   Trophy,
   Star,
   Sparkles,
@@ -27,17 +28,16 @@ import { useSyncedCountdown } from '../lib/useCountdown.js';
 
 /**
  * Dedicated Transparent OBS Studio Browser Source Overlay (/obs)
- *
- * URL Parameters:
- * - ?room=XXXXX             (required; falls back to saved host room)
- * - ?mode=full|popup|scoreboard|timer (default: full)
- * - ?chroma=green           (optional chroma-key green screen instead of alpha transparency)
- * - ?mute=1                 (optional mute if OBS gets audio from another scene)
+ * Calibrated specifically to dock inside the bottom safe-zone (y = 6.35" .. 7.40")
+ * of the 16:9 "NHÌN LẠI KINH TẾ 2026" PowerPoint presentation:
+ * - Zero top/center clutter covering the 9-Piece Puzzle Board, Questions, or Videos.
+ * - Combines: [1. Countdown Timer & Buzzer State] + [2. 4-Team Names & Scores] + [3. Fastest Team / Result Spotlight]
+ *   into one cohesive Editorial Gala (Velvet Burgundy & Brushed Champagne Gold) horizontal lower-third dock.
  */
 export default function ObsOverlayView() {
   const [searchParams] = useSearchParams();
   const savedHost = getSavedHostSession();
-  const roomCode = (searchParams.get('room') || savedHost.roomCode || '').trim().toUpperCase();
+  const roomCode = (searchParams.get('room') || savedHost.roomCode || 'KT2026').trim().toUpperCase();
   const layoutMode = (searchParams.get('mode') || 'full').toLowerCase();
   const chroma = (searchParams.get('chroma') || '').toLowerCase();
   const isMuted = searchParams.get('mute') === '1';
@@ -45,7 +45,6 @@ export default function ObsOverlayView() {
   const [roomState, setRoomState] = useState(null);
   const [lanIps, setLanIps] = useState([]);
 
-  // Apply transparent (or chroma green) background class to <html> so OBS composites cleanly
   useEffect(() => {
     const html = document.documentElement;
     const cls = chroma === 'green' ? 'obs-chroma-green' : 'obs-transparent';
@@ -116,19 +115,6 @@ export default function ObsOverlayView() {
   const comp = roomState?.competition;
   const countdown = useSyncedCountdown(comp?.timer, { playTicks: !isMuted });
 
-  if (!roomCode) {
-    return (
-      <div className="w-screen h-screen flex items-center justify-center p-8">
-        <div className="bg-slate-950/90 border border-amber-400/50 rounded-2xl px-6 py-4 text-center text-white shadow-2xl">
-          <p className="font-bold text-amber-400 text-lg">OBS Overlay — Thiếu mã phòng</p>
-          <p className="text-sm text-slate-300 mt-1">
-            Hãy thêm <code className="text-emerald-400">?room=MÃ_PHÒNG</code> vào URL Browser Source trong OBS.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   if (!roomState) {
     return null;
   }
@@ -136,8 +122,9 @@ export default function ObsOverlayView() {
   const players = roomState.players || [];
   const buzzQueue = roomState.buzzQueue || [];
   const activeWinner = roomState.activeWinner || null;
+  const firstWinner = roomState.firstWinner || activeWinner || null;
   const activeIdx = roomState.activeTurnIndex ?? 0;
-  const runnerUps = buzzQueue.filter((_, idx) => idx !== activeIdx).slice(0, 2);
+  const runnerUp = buzzQueue.find((_, idx) => idx !== activeIdx) || null;
 
   const obs = comp?.obs || {
     showScoreboard: true,
@@ -146,330 +133,422 @@ export default function ObsOverlayView() {
     showQrOverlay: false,
   };
 
-  const showTopHud =
-    (layoutMode === 'full' || layoutMode === 'timer' || layoutMode === 'popup') &&
-    (obs.showRoundBanner || obs.showTimer);
-  const showCenterPopup = layoutMode === 'full' || layoutMode === 'popup';
-  const showScoreboardBar =
-    (layoutMode === 'full' || layoutMode === 'scoreboard') && obs.showScoreboard && players.length > 0;
-
   const isBigPictureBuzz = activeWinner?.buzzType === 'BIG_PICTURE';
   const isStealBuzz = activeWinner?.buzzType === 'STEAL';
   const notice = comp?.lastNotice || null;
+  const isBuzzerOpen = roomState.status === 'READY';
 
-  const phaseTitle =
+  const showTimerModule =
+    (layoutMode === 'full' || layoutMode === 'timer' || layoutMode === 'popup') && obs.showTimer;
+  const showTeamsModule =
+    (layoutMode === 'full' || layoutMode === 'scoreboard') && obs.showScoreboard;
+  const showWinnerModule =
+    (layoutMode === 'full' || layoutMode === 'popup' || layoutMode === 'timer') &&
+    (obs.showRoundBanner || Boolean(activeWinner) || Boolean(notice));
+
+  const showBottomDock = showTimerModule || showTeamsModule || showWinnerModule;
+
+  // Pad or slice up to 4 slots so the 4-team grid stays balanced even during check-in
+  const teamSlots =
+    players.length > 0
+      ? players
+      : [1, 2, 3, 4].map((n) => ({
+          sessionId: `placeholder_${n}`,
+          name: `Đội 0${n}`,
+          score: 0,
+          online: false,
+          isPlaceholder: true,
+        }));
+
+  const phaseShort =
     comp?.phase === 'PART1_INSIGHT'
-      ? `PHẦN 1: INSIGHT CHECK • Đã mở ${comp.part1.openedCount}/9 mảnh`
+      ? `PHẦN I · ${comp.part1.openedCount}/9 MẢNH`
       : comp?.phase === 'PART2_FINISH'
-      ? `PHẦN 2: HEAD TO FINISH • Gói ${comp.part2.pack} • Câu ${comp.part2.questionIndex + 1} (${comp.part2.currentBasePoints}đ)`
-      : 'VÒNG 2: GAME ON — NHÌN LẠI KINH TẾ 2026';
+      ? `PHẦN II · GÓI ${comp.part2.pack} · CÂU ${comp.part2.questionIndex + 1} (${comp.part2.currentBasePoints}Đ)`
+      : 'VÒNG II · GAME ON';
 
-  const baseForQr = (roomState.settings?.publicBaseUrl || buildJoinBaseUrl(lanIps)).replace(/\/$/, '');
+  const baseForQr = (roomState.settings?.publicBaseUrl || buildJoinBaseUrl(lanIps)).replace(
+    /\/$/,
+    ''
+  );
   const joinUrl = `${baseForQr}/play?room=${roomCode}`;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden select-none pointer-events-none font-sans">
-      {/* ==================== 1. TOP-LEFT ROUND BADGE & TOP-RIGHT TIMER HUD ==================== */}
-      {showTopHud && (
-        <div className="absolute top-6 left-8 right-8 flex items-start justify-between gap-4">
-          {/* Top-Left Competition Badge */}
-          {obs.showRoundBanner && layoutMode !== 'timer' ? (
-            <div className="bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-2xl px-5 py-3 shadow-2xl flex items-center gap-3.5">
-              <div className="w-3 h-3 rounded-full bg-amber-400 shadow-[0_0_12px_#fbbf24]" />
-              <div>
-                <div className="text-[11px] font-black uppercase tracking-[0.22em] text-amber-400">
-                  NHÌN LẠI KINH TẾ 2026
-                </div>
-                <div className="text-base font-extrabold text-white tracking-tight">
-                  {phaseTitle}
-                </div>
-              </div>
-              {comp?.phase === 'PART2_FINISH' && comp.part2.starActive && (
-                <div className="ml-2 px-3 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-xs uppercase flex items-center gap-1.5 animate-pulse shadow-[0_0_20px_rgba(251,191,36,0.7)]">
-                  <Star className="w-4 h-4 fill-slate-950" />
-                  Ngôi sao hy vọng
-                </div>
-              )}
+      {/* OPTIONAL LOBBY QR POPUP (Only shown when Host explicitly toggles "Popup QR sảnh chờ") */}
+      {obs.showQrOverlay && (
+        <div className="absolute inset-x-0 top-[44%] -translate-y-1/2 flex justify-center px-8">
+          <div className="bg-[#180407]/95 backdrop-blur-xl border border-[#D8B47A] px-8 py-6 text-center shadow-2xl">
+            <div className="text-xs font-bold uppercase tracking-[0.22em] text-[#D8B47A] mb-3">
+              Quét mã QR kết nối chuông đội thi
             </div>
-          ) : (
-            <div />
-          )}
-
-          {/* Top-Right Synchronized Countdown Timer & Buzzer Ready Indicator */}
-          {obs.showTimer && (
-            <div className="flex items-center gap-3">
-              {roomState.status === 'READY' && !activeWinner && (
-                <div className="px-5 py-3 rounded-2xl bg-emerald-500 text-slate-950 font-black text-lg uppercase tracking-wider shadow-[0_0_35px_rgba(16,185,129,0.75)] flex items-center gap-2.5 animate-pulse">
-                  <Bell className="w-6 h-6 stroke-[2.5]" />
-                  <span>CHUÔNG ĐANG MỞ!</span>
-                </div>
-              )}
-
-              {countdown.active && (
-                <div
-                  className={`min-w-[170px] rounded-2xl px-5 py-3 backdrop-blur-md border-2 shadow-2xl transition-colors ${
-                    countdown.isUrgent
-                      ? 'bg-rose-600/95 border-rose-300 text-white animate-pulse shadow-[0_0_35px_rgba(225,29,72,0.8)]'
-                      : 'bg-slate-950/90 border-sky-400/70 text-white'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[11px] font-bold uppercase tracking-wider opacity-85 truncate max-w-[150px]">
-                      {countdown.label || 'Thời gian'}
-                    </span>
-                    <Clock className="w-4 h-4 shrink-0" />
-                  </div>
-                  <div className="mt-0.5 text-4xl font-mono font-black tracking-tight leading-none">
-                    {countdown.secondsText}s
-                  </div>
-                  <div className="mt-2 h-1.5 w-full rounded-full bg-white/20 overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-75 ${
-                        countdown.isUrgent ? 'bg-white' : 'bg-sky-400'
-                      }`}
-                      style={{ width: `${Math.round(countdown.progress * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+            <div className="bg-white p-3.5 inline-block">
+              <QRCodeSVG value={joinUrl} size={200} level="M" includeMargin={false} />
             </div>
-          )}
+            <div className="mt-3 font-mono font-black text-3xl tracking-[0.25em] text-[#FAF6F0]">
+              {roomCode}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* ==================== 2. CENTER BROADCAST POPUPS (BUZZ WINNER / NOTICE / OPTIONAL QR) ==================== */}
-      {showCenterPopup && (
-        <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 flex flex-col items-center justify-center px-8">
-          {/* A. ACTIVE BUZZ WINNER SPOTLIGHT */}
-          {activeWinner ? (
-            <div className="w-full max-w-4xl animate-winner-pop">
+      {/* ==================== ALL-IN-ONE BOTTOM BROADCAST DOCK ==================== */}
+      {/* Exact fit inside bottom safe-zone of Slide (left/right = 5.625vw = 0.75" on 13.333", height = 12.6vh = 136px on 1080p) */}
+      {showBottomDock && (
+        <div
+          className="absolute flex items-stretch gap-[0.7vw]"
+          style={{
+            left: '5.625vw',
+            right: '5.625vw',
+            bottom: '1.35vh',
+            height: '12.6vh',
+          }}
+        >
+          {/* ---------------- 1. LEFT MODULE: TIMER & BUZZER STATE ---------------- */}
+          {showTimerModule && (
+            <div
+              className={`relative shrink-0 w-[13.5vw] flex flex-col justify-between px-[1vw] py-[1vh] border transition-all duration-150 overflow-hidden ${
+                countdown.active && countdown.isUrgent
+                  ? 'bg-[#7F1D1D]/95 border-[#FCA5A5] text-white shadow-[0_0_24px_rgba(239,68,68,0.55)]'
+                  : isBuzzerOpen
+                  ? 'bg-[#064E3B]/95 border-[#34D399] text-[#ECFDF5] shadow-[0_0_22px_rgba(16,185,129,0.45)]'
+                  : countdown.active
+                  ? 'bg-[#21070A]/95 border-[#D8B47A] text-[#FAF6F0]'
+                  : 'bg-[#190407]/92 border-[#5A3E2B] text-[#FAF6F0]'
+              }`}
+            >
+              {/* Top accent hairline */}
               <div
-                className={`rounded-[2rem] border-4 px-10 py-8 text-center backdrop-blur-xl shadow-[0_20px_80px_rgba(0,0,0,0.75)] ${
-                  isBigPictureBuzz
-                    ? 'bg-gradient-to-br from-purple-950/95 via-slate-950/95 to-amber-950/95 border-amber-400 shadow-[0_0_90px_rgba(251,191,36,0.5)]'
-                    : isStealBuzz
-                    ? 'bg-gradient-to-br from-sky-950/95 via-slate-950/95 to-slate-900/95 border-sky-400 shadow-[0_0_80px_rgba(56,189,248,0.45)]'
-                    : 'bg-gradient-to-br from-amber-950/90 via-slate-950/95 to-slate-900/95 border-amber-400 shadow-[0_0_80px_rgba(251,191,36,0.45)]'
+                className={`absolute top-0 left-0 right-0 h-[2px] ${
+                  countdown.isUrgent
+                    ? 'bg-[#FCA5A5]'
+                    : isBuzzerOpen
+                    ? 'bg-[#34D399]'
+                    : 'bg-[#D8B47A]'
                 }`}
-              >
-                <div className="inline-flex items-center gap-2 px-5 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-base uppercase tracking-wider mb-4">
-                  {isBigPictureBuzz ? (
-                    <>
-                      <Sparkles className="w-5 h-5" />
-                      XIN ĐOÁN BỨC TRANH CHỦ ĐỀ (+{comp?.part1?.bigPictureBonus || 70}Đ)
-                    </>
-                  ) : isStealBuzz ? (
-                    <>
-                      <Bell className="w-5 h-5" />
-                      GIÀNH QUYỀN TRẢ LỜI ({comp?.part2?.currentBasePoints || 20}Đ)
-                    </>
-                  ) : (
-                    <>
-                      <Trophy className="w-5 h-5" />
-                      {activeIdx === 0
-                        ? 'ĐỘI BẤM CHUÔNG NHANH NHẤT!'
-                        : `QUYỀN TRẢ LỜI (#${activeWinner.rank})`}
-                    </>
-                  )}
+              />
+
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[0.68vw] font-bold uppercase tracking-[0.14em] truncate opacity-90">
+                  {countdown.active
+                    ? isBuzzerOpen
+                      ? 'MỞ CHUÔNG'
+                      : 'THỜI GIAN'
+                    : isBuzzerOpen
+                    ? 'CHUÔNG ĐANG MỞ'
+                    : 'TRẠNG THÁI'}
+                </span>
+                {isBuzzerOpen ? (
+                  <Bell className="w-[0.95vw] h-[0.95vw] text-[#34D399] animate-bounce shrink-0" />
+                ) : countdown.active ? (
+                  <Clock className="w-[0.9vw] h-[0.9vw] text-[#D8B47A] shrink-0" />
+                ) : (
+                  <Lock className="w-[0.85vw] h-[0.85vw] text-[#B59E98] shrink-0" />
+                )}
+              </div>
+
+              {countdown.active ? (
+                <div className="font-mono font-black text-[2.35vw] leading-none tracking-tight text-center my-auto">
+                  {countdown.secondsText}
+                  <span className="text-[1.1vw] font-bold opacity-80 ml-0.5">s</span>
                 </div>
-
-                <h1 className="text-6xl md:text-7xl font-black text-white tracking-tight drop-shadow-lg break-words">
-                  {activeWinner.name}
-                </h1>
-
-                <div className="mt-4 flex items-center justify-center gap-4 text-lg font-bold text-amber-300 font-mono">
-                  {activeIdx === 0 ? (
-                    <span>Phản xạ: {(activeWinner.reactionMs / 1000).toFixed(3)}s</span>
-                  ) : (
-                    <span>Độ trễ: {formatDeltaSeconds(activeWinner.deltaMs)}</span>
-                  )}
+              ) : isBuzzerOpen ? (
+                <div className="font-black text-[1.25vw] leading-tight tracking-wide text-[#6EE7B7] text-center my-auto uppercase">
+                  BẤM NGAY!
                 </div>
+              ) : (
+                <div className="text-center my-auto">
+                  <div className="font-bold text-[0.95vw] text-[#B59E98] tracking-wider uppercase">
+                    CHUÔNG KHÓA
+                  </div>
+                </div>
+              )}
 
-                {runnerUps.length > 0 && (
-                  <div className="mt-5 pt-4 border-t border-white/15 flex flex-wrap items-center justify-center gap-3">
-                    {runnerUps.map((r) => (
-                      <div
-                        key={r.sessionId}
-                        className="px-4 py-1.5 rounded-xl bg-white/10 text-sm font-bold text-slate-200 flex items-center gap-2"
-                      >
-                        <span className="text-slate-400">#{r.rank}</span>
-                        <span>{r.name}</span>
-                        <span className="font-mono text-rose-300">
-                          {formatDeltaSeconds(r.deltaMs)}
+              {/* Bottom progress bar or round micro-caption */}
+              {countdown.active ? (
+                <div className="h-[0.42vh] w-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-75 ${
+                      countdown.isUrgent
+                        ? 'bg-white'
+                        : isBuzzerOpen
+                        ? 'bg-[#34D399]'
+                        : 'bg-[#D8B47A]'
+                    }`}
+                    style={{ width: `${Math.round(countdown.progress * 100)}%` }}
+                  />
+                </div>
+              ) : (
+                <div className="text-[0.62vw] font-semibold tracking-wider text-[#B59E98] truncate text-center uppercase">
+                  {phaseShort}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ---------------- 2. CENTER MODULE: 4 TEAMS NAME + SCORE ---------------- */}
+          {showTeamsModule && (
+            <div
+              className="flex-1 grid gap-[0.55vw] min-w-0"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, teamSlots.length))}, minmax(0, 1fr))`,
+              }}
+            >
+              {teamSlots.map((p) => {
+                const isFastestWinner = firstWinner && firstWinner.sessionId === p.sessionId;
+                const isActiveTurn = activeWinner && activeWinner.sessionId === p.sessionId;
+                const isMainTeam = Boolean(p.isPart2MainTeam);
+                const isChooser =
+                  comp?.phase === 'PART1_INSIGHT' && comp?.part1?.chooserSessionId === p.sessionId;
+                const hasStarNow = isMainTeam && Boolean(comp?.part2?.starActive);
+                const isElimP1 =
+                  comp?.phase === 'PART1_INSIGHT' && Boolean(p.isEliminatedPart1);
+                const isLockedQ =
+                  comp?.phase === 'PART1_INSIGHT' &&
+                  !isElimP1 &&
+                  Boolean(p.isLockedOutCurrentQ);
+
+                let boxCls = 'bg-[#1D0609]/92 border-[#5A3E2B] text-[#FAF6F0]';
+                let topRuleCls = 'bg-[#6E4F3A]';
+                let scoreCls = 'text-[#F0DFC2]';
+
+                if (isActiveTurn) {
+                  boxCls =
+                    'bg-gradient-to-b from-[#E5C48B] to-[#C89D5C] border-[#FFF8EB] text-[#1A0406] shadow-[0_0_28px_rgba(216,180,122,0.7)]';
+                  topRuleCls = 'bg-white';
+                  scoreCls = 'text-[#1A0406]';
+                } else if (isElimP1) {
+                  boxCls = 'bg-[#160305]/80 border-[#4A1C20] text-[#8E6F6B] opacity-65';
+                  topRuleCls = 'bg-[#7F1D1D]';
+                  scoreCls = 'text-[#9E827E]';
+                } else if (isLockedQ) {
+                  boxCls = 'bg-[#170407]/85 border-[#3E2A22] text-[#9A8682] opacity-75';
+                  topRuleCls = 'bg-[#4A352A]';
+                  scoreCls = 'text-[#C4B097]';
+                } else if (isMainTeam) {
+                  boxCls =
+                    'bg-[#2A0B10]/95 border-[#D8B47A] text-[#FAF6F0] shadow-[0_0_18px_rgba(216,180,122,0.3)]';
+                  topRuleCls = 'bg-[#D8B47A]';
+                  scoreCls = 'text-[#F0DFC2]';
+                }
+
+                return (
+                  <div
+                    key={p.sessionId}
+                    className={`relative border px-[0.85vw] py-[0.9vh] flex items-center justify-between gap-[0.5vw] min-w-0 transition-all duration-150 overflow-hidden ${boxCls}`}
+                  >
+                    <div className={`absolute top-0 left-0 right-0 h-[2px] ${topRuleCls}`} />
+
+                    <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
+                      {/* Team Name Row */}
+                      <div className="flex items-center gap-[0.35vw] min-w-0">
+                        <span
+                          className={`w-[0.45vw] h-[0.45vw] rounded-full shrink-0 ${
+                            p.online
+                              ? isActiveTurn
+                                ? 'bg-[#1A0406]'
+                                : 'bg-[#34D399]'
+                              : 'bg-[#6E524E]'
+                          }`}
+                        />
+                        <span
+                          className="font-bold text-[1.02vw] leading-tight truncate"
+                          style={{ fontFamily: 'Georgia, "Palatino Linotype", serif' }}
+                        >
+                          {p.name}
                         </span>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : notice ? (
-            /* B. RESULT / STAR / DRAW NOTICE BANNER */
-            <div className="w-full max-w-3xl animate-winner-pop">
-              <div
-                className={`rounded-3xl border-2 px-8 py-6 backdrop-blur-xl shadow-2xl flex items-center gap-5 ${
-                  notice.type === 'correct'
-                    ? 'bg-emerald-950/92 border-emerald-400 text-white'
-                    : notice.type === 'wrong'
-                    ? 'bg-rose-950/92 border-rose-400 text-white'
-                    : notice.type === 'star'
-                    ? 'bg-amber-950/92 border-amber-400 text-white'
-                    : 'bg-slate-950/92 border-sky-400 text-white'
-                }`}
-              >
-                <div className="shrink-0">
-                  {notice.type === 'correct' && (
-                    <CheckCircle2 className="w-14 h-14 text-emerald-400" />
-                  )}
-                  {notice.type === 'wrong' && <XCircle className="w-14 h-14 text-rose-400" />}
-                  {notice.type === 'star' && (
-                    <Star className="w-14 h-14 text-amber-400 fill-amber-400" />
-                  )}
-                  {(notice.type === 'info' || notice.type === 'big_picture') && (
-                    <Sparkles className="w-14 h-14 text-sky-400" />
-                  )}
-                </div>
 
-                <div className="flex-1 min-w-0">
-                  <div className="text-2xl md:text-3xl font-black tracking-tight">
+                      {/* Compact Status Micro-Badges */}
+                      <div className="flex items-center gap-[0.3vw] min-w-0 mt-auto">
+                        {isActiveTurn ? (
+                          <span className="px-[0.38vw] py-[0.12vh] bg-[#1A0406] text-[#F0DFC2] text-[0.62vw] font-black uppercase tracking-wider truncate">
+                            {isFastestWinner ? 'BẤM SỚM NHẤT' : 'ĐANG TRẢ LỜI'}
+                          </span>
+                        ) : hasStarNow ? (
+                          <span className="px-[0.38vw] py-[0.12vh] bg-[#D8B47A] text-[#1A0406] text-[0.62vw] font-black uppercase tracking-wider inline-flex items-center gap-0.5 truncate">
+                            <Star className="w-[0.65vw] h-[0.65vw] fill-[#1A0406]" /> SAO HY VỌNG
+                          </span>
+                        ) : isMainTeam ? (
+                          <span className="px-[0.35vw] py-[0.1vh] border border-[#D8B47A]/60 text-[#F0DFC2] text-[0.6vw] font-bold uppercase tracking-wider truncate">
+                            ĐỘI CHÍNH · GÓI {comp.part2.pack}
+                          </span>
+                        ) : isElimP1 ? (
+                          <span className="text-[0.6vw] font-bold uppercase tracking-wider text-[#FCA5A5] inline-flex items-center gap-0.5 truncate">
+                            <Ban className="w-[0.6vw] h-[0.6vw]" /> DỪNG PHẦN I
+                          </span>
+                        ) : isLockedQ ? (
+                          <span className="text-[0.6vw] font-semibold uppercase tracking-wider text-[#B59E98] truncate">
+                            HẾT LƯỢT CÂU NÀY
+                          </span>
+                        ) : p.flaggedEarlyTap ? (
+                          <span className="text-[0.6vw] font-bold uppercase tracking-wider text-[#FDBA74] inline-flex items-center gap-0.5 truncate">
+                            <AlertTriangle className="w-[0.6vw] h-[0.6vw]" /> PHẠT 2S
+                          </span>
+                        ) : isChooser ? (
+                          <span className="text-[0.6vw] font-semibold uppercase tracking-wider text-[#D8B47A] truncate">
+                            CHỌN MẢNH GHÉP
+                          </span>
+                        ) : (
+                          <span className="text-[0.58vw] font-medium uppercase tracking-widest opacity-55 truncate">
+                            {p.isPlaceholder ? 'CHỜ KẾT NỐI' : 'SẴN SÀNG'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Team Score */}
+                    <div
+                      className={`font-mono font-black text-[2.2vw] leading-none tracking-tight shrink-0 ${scoreCls}`}
+                    >
+                      {p.score}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ---------------- 3. RIGHT MODULE: FASTEST BUZZER WINNER & LIVE RESULT ---------------- */}
+          {showWinnerModule && (
+            <div
+              className={`relative shrink-0 w-[23.5vw] border px-[1.05vw] py-[0.9vh] flex flex-col justify-between overflow-hidden transition-all duration-150 ${
+                activeWinner
+                  ? isBigPictureBuzz
+                    ? 'bg-gradient-to-r from-[#3B0F2B]/96 to-[#2A0A10]/96 border-[#F0DFC2] shadow-[0_0_30px_rgba(216,180,122,0.55)]'
+                    : 'bg-gradient-to-r from-[#350D12]/96 to-[#21070A]/96 border-[#D8B47A] shadow-[0_0_26px_rgba(216,180,122,0.45)]'
+                  : notice?.type === 'correct'
+                  ? 'bg-[#122B21]/95 border-[#74A88E]'
+                  : notice?.type === 'wrong'
+                  ? 'bg-[#3B0A10]/95 border-[#F87171]'
+                  : notice?.type === 'star'
+                  ? 'bg-[#2E1B08]/95 border-[#D8B47A]'
+                  : 'bg-[#190407]/92 border-[#5A3E2B]'
+              }`}
+            >
+              <div
+                className={`absolute top-0 left-0 right-0 h-[2px] ${
+                  activeWinner
+                    ? 'bg-[#F0DFC2]'
+                    : notice?.type === 'correct'
+                    ? 'bg-[#74A88E]'
+                    : notice?.type === 'wrong'
+                    ? 'bg-[#F87171]'
+                    : 'bg-[#D8B47A]'
+                }`}
+              />
+
+              {activeWinner ? (
+                /* STATE A: FASTEST TEAM / ACTIVE BUZZER */
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-[0.3vw] text-[0.66vw] font-black uppercase tracking-[0.12em] text-[#F0DFC2] truncate">
+                      {isBigPictureBuzz ? (
+                        <>
+                          <Sparkles className="w-[0.8vw] h-[0.8vw] text-[#D8B47A] shrink-0" />
+                          ĐOÁN BỨC TRANH (+{comp?.part1?.bigPictureBonus || 70}Đ)
+                        </>
+                      ) : isStealBuzz ? (
+                        <>
+                          <Trophy className="w-[0.8vw] h-[0.8vw] text-[#D8B47A] shrink-0" />
+                          GIÀNH QUYỀN ({comp?.part2?.currentBasePoints || 20}Đ)
+                        </>
+                      ) : (
+                        <>
+                          <Trophy className="w-[0.8vw] h-[0.8vw] text-[#D8B47A] shrink-0" />
+                          {activeIdx === 0
+                            ? 'BẤM CHUÔNG SỚM NHẤT'
+                            : `LƯỢT TRẢ LỜI (#${activeWinner.rank})`}
+                        </>
+                      )}
+                    </span>
+                    <span className="font-mono text-[0.72vw] font-bold text-[#D8B47A] shrink-0">
+                      {activeIdx === 0
+                        ? `${(activeWinner.reactionMs / 1000).toFixed(3)}s`
+                        : formatDeltaSeconds(activeWinner.deltaMs)}
+                    </span>
+                  </div>
+
+                  <div
+                    className="font-black text-[1.45vw] leading-tight text-white truncate my-auto"
+                    style={{ fontFamily: 'Georgia, "Palatino Linotype", serif' }}
+                  >
+                    {activeWinner.name}
+                  </div>
+
+                  <div className="text-[0.64vw] font-semibold text-[#B59E98] truncate">
+                    {runnerUp
+                      ? `Tiếp theo: #${runnerUp.rank} ${runnerUp.name} (${formatDeltaSeconds(
+                          runnerUp.deltaMs
+                        )})`
+                      : isBigPictureBuzz
+                      ? '10 giây đưa ra 01 đáp án duy nhất'
+                      : 'Chuông đã khóa · Mời đội đưa ra đáp án'}
+                  </div>
+                </>
+              ) : notice ? (
+                /* STATE B: JUDGE OUTCOME / STAR / DRAW NOTICE */
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-[0.3vw] text-[0.66vw] font-bold uppercase tracking-[0.12em] text-[#D8B47A] truncate">
+                      {notice.type === 'correct' && (
+                        <CheckCircle2 className="w-[0.85vw] h-[0.85vw] text-[#6EE7B7] shrink-0" />
+                      )}
+                      {notice.type === 'wrong' && (
+                        <XCircle className="w-[0.85vw] h-[0.85vw] text-[#FCA5A5] shrink-0" />
+                      )}
+                      {notice.type === 'star' && (
+                        <Star className="w-[0.85vw] h-[0.85vw] text-[#F0DFC2] fill-[#F0DFC2] shrink-0" />
+                      )}
+                      <span>THÔNG BÁO KẾT QUẢ</span>
+                    </span>
+
+                    {typeof notice.pointsDelta === 'number' && notice.pointsDelta !== 0 && (
+                      <span
+                        className={`font-mono font-black text-[0.85vw] px-[0.4vw] py-[0.05vh] ${
+                          notice.pointsDelta > 0
+                            ? 'bg-[#74A88E] text-[#0D1F17]'
+                            : 'bg-[#EF4444] text-white'
+                        }`}
+                      >
+                        {notice.pointsDelta > 0 ? `+${notice.pointsDelta}Đ` : `${notice.pointsDelta}Đ`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="font-bold text-[1.02vw] leading-snug text-[#FAF6F0] truncate my-auto">
                     {notice.title}
                   </div>
-                  {notice.subtitle && (
-                    <div className="text-base font-semibold text-white/85 mt-1">
-                      {notice.subtitle}
-                    </div>
-                  )}
-                </div>
 
-                {typeof notice.pointsDelta === 'number' && notice.pointsDelta !== 0 && (
+                  <div className="text-[0.62vw] text-[#B59E98] truncate">
+                    {notice.subtitle || phaseShort}
+                  </div>
+                </>
+              ) : (
+                /* STATE C: IDLE ROUND SUMMARY */
+                <>
+                  <div className="text-[0.64vw] font-bold uppercase tracking-[0.16em] text-[#D8B47A] truncate">
+                    NHÌN LẠI KINH TẾ 2026
+                  </div>
                   <div
-                    className={`shrink-0 px-4 py-2 rounded-2xl font-mono font-black text-3xl ${
-                      notice.pointsDelta > 0
-                        ? 'bg-emerald-400 text-slate-950'
-                        : 'bg-rose-500 text-white'
-                    }`}
+                    className="font-bold text-[1.08vw] text-[#FAF6F0] truncate my-auto"
+                    style={{ fontFamily: 'Georgia, "Palatino Linotype", serif' }}
                   >
-                    {notice.pointsDelta > 0 ? `+${notice.pointsDelta}` : notice.pointsDelta}
+                    {comp?.phase === 'PART1_INSIGHT'
+                      ? `Insight Check · Thưởng tranh +${comp.part1.bigPictureBonus}đ`
+                      : comp?.phase === 'PART2_FINISH'
+                      ? `Head to Finish · Gói ${comp.part2.pack} điểm`
+                      : 'Vòng Chung Kết · Game On'}
                   </div>
-                )}
-              </div>
+                  <div className="text-[0.62vw] font-medium text-[#B59E98] truncate">
+                    {isBuzzerOpen
+                      ? 'Đang chờ tín hiệu bấm chuông sớm nhất...'
+                      : 'Chờ hiệu lệnh mở chuông từ MC'}
+                  </div>
+                </>
+              )}
             </div>
-          ) : obs.showQrOverlay ? (
-            /* C. OPTIONAL QR OVERLAY (Toggleable live from Host for lobby check-in) */
-            <div className="bg-slate-950/92 backdrop-blur-xl border-2 border-amber-400/70 rounded-[2rem] p-8 text-center shadow-2xl animate-winner-pop">
-              <div className="text-sm font-black uppercase tracking-[0.2em] text-amber-400 mb-3">
-                Quét mã QR kết nối chuông đội thi
-              </div>
-              <div className="bg-white p-4 rounded-2xl inline-block">
-                <QRCodeSVG value={joinUrl} size={220} level="M" includeMargin={false} />
-              </div>
-              <div className="mt-3 font-mono font-black text-4xl tracking-[0.22em] text-white">
-                {roomCode}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {/* ==================== 3. BOTTOM TV LOWER-THIRD SCOREBOARD (4 TEAMS) ==================== */}
-      {showScoreboardBar && (
-        <div className="absolute bottom-6 left-8 right-8">
-          <div
-            className="grid gap-4"
-            style={{
-              gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, players.length))}, minmax(0, 1fr))`,
-            }}
-          >
-            {players.map((p) => {
-              const isBuzzWinner = activeWinner?.sessionId === p.sessionId;
-              const isMainTeam = p.isPart2MainTeam;
-              const isChooser =
-                comp?.phase === 'PART1_INSIGHT' && comp.part1.chooserSessionId === p.sessionId;
-              const hasStarNow = isMainTeam && comp?.part2?.starActive;
-
-              let cardClasses =
-                'bg-slate-950/88 border-white/15 text-white';
-              if (isBuzzWinner) {
-                cardClasses =
-                  'bg-amber-400 border-yellow-100 text-slate-950 -translate-y-2 shadow-[0_0_40px_rgba(251,191,36,0.75)]';
-              } else if (p.isEliminatedPart1 && comp?.phase === 'PART1_INSIGHT') {
-                cardClasses = 'bg-rose-950/80 border-rose-500/40 text-rose-200/75 opacity-70';
-              } else if (p.isLockedOutCurrentQ && comp?.phase === 'PART1_INSIGHT') {
-                cardClasses = 'bg-slate-900/75 border-slate-700 text-slate-400 opacity-65';
-              } else if (isMainTeam) {
-                cardClasses =
-                  'bg-sky-950/92 border-sky-400 text-white -translate-y-1 shadow-[0_0_30px_rgba(56,189,248,0.45)]';
-              }
-
-              return (
-                <div
-                  key={p.sessionId}
-                  className={`rounded-2xl border-2 backdrop-blur-md px-5 py-3.5 transition-all duration-200 shadow-2xl flex items-center justify-between gap-3 ${cardClasses}`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          p.online
-                            ? isBuzzWinner
-                              ? 'bg-slate-950'
-                              : 'bg-emerald-400'
-                            : 'bg-slate-500'
-                        }`}
-                      />
-                      <span className="font-black text-xl truncate">{p.name}</span>
-                    </div>
-
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider">
-                      {isBuzzWinner && (
-                        <span className="px-2 py-0.5 rounded bg-slate-950 text-amber-400">
-                          🔔 Đang trả lời
-                        </span>
-                      )}
-                      {hasStarNow && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 inline-flex items-center gap-1">
-                          <Star className="w-3 h-3 fill-slate-950" /> Sao hy vọng
-                        </span>
-                      )}
-                      {isMainTeam && !hasStarNow && (
-                        <span className="px-2 py-0.5 rounded bg-sky-400/20 text-sky-300">
-                          Đội thi chính • Gói {comp.part2.pack}
-                        </span>
-                      )}
-                      {isChooser && !isBuzzWinner && !p.isEliminatedPart1 && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300">
-                          Chọn mảnh ghép
-                        </span>
-                      )}
-                      {p.isEliminatedPart1 && comp?.phase === 'PART1_INSIGHT' && (
-                        <span className="inline-flex items-center gap-1 text-rose-300">
-                          <Ban className="w-3 h-3" /> Dừng Phần 1
-                        </span>
-                      )}
-                      {p.isLockedOutCurrentQ &&
-                        !p.isEliminatedPart1 &&
-                        comp?.phase === 'PART1_INSIGHT' && (
-                          <span className="text-slate-400">✗ Hết lượt câu này</span>
-                        )}
-                      {p.flaggedEarlyTap && (
-                        <span className="inline-flex items-center gap-1 text-orange-300">
-                          <AlertTriangle className="w-3 h-3" /> Phạt 2s
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div
-                    className={`font-mono font-black text-4xl tracking-tight shrink-0 ${
-                      isBuzzWinner ? 'text-slate-950' : 'text-amber-400'
-                    }`}
-                  >
-                    {p.score}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          )}
         </div>
       )}
     </div>

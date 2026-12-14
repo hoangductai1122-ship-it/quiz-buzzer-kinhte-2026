@@ -1060,9 +1060,9 @@ export default function HostView() {
 
             <div className="space-y-2">
               {[
-                { key: 'obs_full', label: 'Đầy đủ (Điểm + Đồng hồ + Popup)', url: obsFullUrl },
-                { key: 'obs_popup', label: 'Chỉ Popup Bấm chuông & Đồng hồ', url: obsPopupUrl },
-                { key: 'obs_score', label: 'Chỉ Thanh Điểm 4 đội', url: obsScoreUrl },
+                { key: 'obs_full', label: 'Thanh đáy Đầy đủ (Đồng hồ + 4 Đội + Đội nhanh nhất)', url: obsFullUrl },
+                { key: 'obs_popup', label: 'Chỉ Đồng hồ & Đội bấm nhanh nhất', url: obsPopupUrl },
+                { key: 'obs_score', label: 'Chỉ Điểm 4 đội thi', url: obsScoreUrl },
                 { key: 'obs_chroma', label: 'Phông Xanh lá (Chroma Key)', url: obsChromaUrl },
               ].map((item) => (
                 <div
@@ -1096,9 +1096,9 @@ export default function HostView() {
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {[
-                  { field: 'showScoreboard', label: 'Thanh điểm 4 đội' },
-                  { field: 'showTimer', label: 'Đồng hồ đếm ngược' },
-                  { field: 'showRoundBanner', label: 'Nhãn phần thi' },
+                  { field: 'showScoreboard', label: 'Điểm 4 đội thi' },
+                  { field: 'showTimer', label: 'Ô Đồng hồ đếm ngược' },
+                  { field: 'showRoundBanner', label: 'Ô Đội bấm sớm nhất' },
                   { field: 'showQrOverlay', label: 'Popup QR sảnh chờ' },
                 ].map((toggle) => (
                   <button
