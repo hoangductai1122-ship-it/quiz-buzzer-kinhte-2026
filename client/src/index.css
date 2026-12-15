@@ -17,13 +17,21 @@
   -webkit-touch-callout: none;
 }
 
-/* Transparent OBS Studio Browser Source mode */
+/* Transparent OBS Studio Browser Source mode (4K Retina Crisp Text) */
 html.obs-transparent,
 html.obs-transparent body,
 html.obs-transparent #root {
   background: transparent !important;
   background-color: transparent !important;
   overflow: hidden !important;
+  -webkit-font-smoothing: subpixel-antialiased !important;
+  -moz-osx-font-smoothing: auto !important;
+  text-rendering: geometricPrecision !important;
+}
+
+.obs-crisp-card {
+  backface-visibility: hidden;
+  transform: translateZ(0);
 }
 
 html.obs-chroma-green,

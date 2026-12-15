@@ -67,7 +67,7 @@ function createInitialCompetitionState() {
       questionIndex: 0, // 0 | 1 | 2
       starActive: false,
       starUsedBy: [], // Mỗi đội chỉ có duy nhất 1 Ngôi sao hy vọng
-      stage: 'IDLE', // 'IDLE' | 'MAIN_THINKING' | 'STEAL_WAIT' | 'STEAL_OPEN' | 'STEAL_BUZZED' | 'QUESTION_DONE'
+      stage: 'IDLE', // 'IDLE' | 'MAIN_READING' | 'MAIN_THINKING' | 'STEAL_WAIT' | 'STEAL_OPEN' | 'STEAL_BUZZED' | 'QUESTION_DONE'
     },
     timer: {
       active: false,
@@ -1286,11 +1286,35 @@ io.on('connection', (socket) => {
     broadcastRoomState(room, 'part2_star_toggled');
   });
 
+  socket.on('host:part2_open_question', (data = {}) => {
+    const room = verifyHost(data.roomCode, data.hostToken);
+    if (!room) return;
+
+    const p2 = room.competition.part2;
+    if (!p2.mainTeamSessionId) return;
+
+    clearRoomTimer(room);
+    room.status = 'LOCKED';
+    room.buzzQueue = [];
+    p2.stage = 'MAIN_READING';
+    room.competition.lastNotice = null;
+
+    broadcastRoomState(room, 'part2_question_opened');
+  });
+
   socket.on('host:part2_start_main_timer', (data = {}) => {
     const room = verifyHost(data.roomCode, data.hostToken);
     if (!room) return;
 
     const p2 = room.competition.part2;
+    if (!p2.mainTeamSessionId) return;
+
+    const requestedSec = Number(data.durationSec);
+    const durationSec =
+      Number.isFinite(requestedSec) && requestedSec >= 5 && requestedSec <= 180
+        ? requestedSec
+        : 15;
+
     room.status = 'LOCKED';
     room.buzzQueue = [];
     p2.stage = 'MAIN_THINKING';
@@ -1300,12 +1324,40 @@ io.on('connection', (socket) => {
     const pts = getCurrentPart2Points(p2);
     startRoomTimer(
       room,
-      15,
+      durationSec,
       `${team?.name || 'Đội chính'} trả lời (${pts}đ${p2.starActive ? ' ⭐' : ''})`,
       false
     );
 
     broadcastRoomState(room, 'part2_main_started');
+  });
+
+  socket.on('host:part2_extend_timer', (data = {}) => {
+    const room = verifyHost(data.roomCode, data.hostToken);
+    if (!room) return;
+
+    const addSec = Number(data.addSec) || 10;
+    const t = room.competition.timer;
+    const now = Date.now();
+    const currentRemSec =
+      t.active && t.endsAtMs ? Math.max(0, (t.endsAtMs - now) / 1000) : 0;
+    const nextSec = Math.min(180, Math.round((currentRemSec + addSec) * 10) / 10);
+    if (nextSec <= 0) return;
+
+    const p2 = room.competition.part2;
+    if (p2.stage === 'IDLE' || p2.stage === 'MAIN_READING') {
+      p2.stage = 'MAIN_THINKING';
+    }
+    const team = room.players.get(p2.mainTeamSessionId);
+    const pts = getCurrentPart2Points(p2);
+    startRoomTimer(
+      room,
+      nextSec,
+      t.label || `${team?.name || 'Đội chính'} trả lời (${pts}đ)`,
+      Boolean(t.autoLockOnExpire)
+    );
+
+    broadcastRoomState(room, 'part2_timer_extended');
   });
 
   socket.on('host:part2_main_judge', (data = {}) => {

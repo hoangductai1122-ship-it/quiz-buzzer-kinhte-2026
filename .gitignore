@@ -7,6 +7,8 @@ dist/
 server/event_state.json
 server/event_state.json.tmp
 SLIDE/
+cố vấn chuyên môn/
+Đề thi/
 *.xlsx
 *.xls
 *.docx

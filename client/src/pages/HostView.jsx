@@ -159,28 +159,55 @@ export default function HostView() {
     emitHost('host:reset');
   }, [emitHost]);
 
-  // Keyboard shortcuts: Space = Unlock / Start 15s timer, V = Open during Reading/Video (Part 1), R = Reset, L = Lock
+  // Keyboard shortcuts:
+  // - Space: Part 1/Free = Unlock buzzer; Part 2 IDLE/MAIN_READING = Start 15s Main Team; Part 2 STEAL_WAIT = Open 5s Steal
+  // - V: Part 1 = Open buzzer during Reading/Video (no timer); Part 2 = Lock Star & show Reading/Video state (no timer)
+  // - R = Reset, L = Lock
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
+      const curPhase = roomState?.competition?.phase;
+      const p2 = roomState?.competition?.part2;
+
       if (e.code === 'Space') {
         e.preventDefault();
+        if (curPhase === 'PART2_FINISH') {
+          if (
+            p2?.mainTeamSessionId &&
+            (p2.stage === 'IDLE' || p2.stage === 'MAIN_READING') &&
+            !roomState?.competition?.timer?.active
+          ) {
+            unlockAudio();
+            emitHost('host:part2_start_main_timer', { durationSec: 15 });
+          } else if (
+            p2?.stage === 'STEAL_WAIT' &&
+            roomState?.status !== 'READY' &&
+            !roomState?.activeWinner
+          ) {
+            handleUnlock(5, `Cướp quyền (${p2.currentBasePoints || 20}đ)`);
+          }
+          return;
+        }
+
         const isAlreadyOpenWithTimer =
           roomState?.status === 'READY' && Boolean(roomState?.competition?.timer?.active);
         const hasActiveTeam = Boolean(roomState?.activeWinner);
-        const isPart2MainThinking =
-          roomState?.competition?.phase === 'PART2_FINISH' &&
-          roomState?.competition?.part2?.stage === 'MAIN_THINKING';
-        if (!isAlreadyOpenWithTimer && !hasActiveTeam && !isPart2MainThinking) {
+        if (!isAlreadyOpenWithTimer && !hasActiveTeam) {
           handleUnlock();
         }
-      } else if ((e.key === 'v' || e.key === 'V') && roomState?.competition?.phase === 'PART1_INSIGHT') {
-        e.preventDefault();
-        const isRebound = (roomState?.competition?.part1?.lockedOutSessionIds?.length || 0) > 0;
-        if (!isRebound && roomState?.status !== 'READY' && !roomState?.activeWinner) {
-          handleUnlock(0, 'Đang đọc câu hỏi / Chiếu video', true);
+      } else if (e.key === 'v' || e.key === 'V') {
+        if (curPhase === 'PART1_INSIGHT') {
+          e.preventDefault();
+          const isRebound = (roomState?.competition?.part1?.lockedOutSessionIds?.length || 0) > 0;
+          if (!isRebound && roomState?.status !== 'READY' && !roomState?.activeWinner) {
+            handleUnlock(0, 'Đang đọc câu hỏi / Chiếu video', true);
+          }
+        } else if (curPhase === 'PART2_FINISH' && p2?.mainTeamSessionId && p2.stage === 'IDLE') {
+          e.preventDefault();
+          unlockAudio();
+          emitHost('host:part2_open_question');
         }
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
@@ -192,7 +219,7 @@ export default function HostView() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUnlock, handleReset, handleLock, roomState]);
+  }, [handleUnlock, handleReset, handleLock, emitHost, roomState]);
 
   const handleNewRoom = () => {
     if (!window.confirm('Tạo phòng mới sẽ ngắt kết nối phòng hiện tại. Bạn chắc chắn chứ?')) return;
@@ -649,7 +676,7 @@ export default function HostView() {
                     Phần 2: Head to Finish — Về Đích (40 / 60 / 80)
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Đội chính: 15s (Sao hy vọng: Đúng ×2 / Sai -100%) • 3 đội còn lại cướp quyền 5s (Đúng +100% / Sai -50%)
+                    B1: Mở đề / Chiếu video (chưa tính giờ) • B2: Đọc/chiếu xong mới bấm Đếm 15s (hoặc 20s/30s) • Sai → 3 đội cướp quyền 5s
                   </p>
                 </div>
                 {comp?.lastNotice && (
@@ -736,48 +763,112 @@ export default function HostView() {
                 </div>
               </div>
 
-              {/* Step 2: Star of Hope + Main Team 15s Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-slate-950/60 border border-slate-800">
-                <button
-                  type="button"
-                  disabled={
-                    !part2.mainTeamSessionId ||
-                    part2.stage !== 'IDLE' ||
-                    (!part2.starActive && part2MainHasUsedStar)
-                  }
-                  onClick={() => emitHost('host:part2_toggle_star')}
-                  className={`px-4 py-3 rounded-xl border-2 font-black text-sm inline-flex items-center gap-2 transition-all disabled:opacity-40 ${
-                    part2.starActive
-                      ? 'bg-amber-400 border-yellow-100 text-slate-950 shadow-[0_0_25px_rgba(251,191,36,0.5)]'
-                      : 'bg-slate-900 border-amber-500/40 text-amber-300 hover:bg-amber-500/10'
-                  }`}
-                >
-                  <Star className={`w-5 h-5 ${part2.starActive ? 'fill-slate-950' : ''}`} />
-                  {part2.starActive
-                    ? '⭐ ĐANG BẬT NGÔI SAO HY VỌNG'
-                    : part2MainHasUsedStar
-                    ? 'Đội này đã dùng Ngôi sao hy vọng'
-                    : part2.stage !== 'IDLE'
-                    ? 'Chỉ đặt Sao trước khi mở câu'
-                    : 'Đặt Ngôi sao hy vọng (Trước khi mở câu)'}
-                </button>
-
-                <div className="flex flex-wrap items-center gap-2">
+              {/* Step 2: Star of Hope + Reading/Video Hold + Main Team Countdown & Judging */}
+              <div className="space-y-3 p-4 rounded-2xl bg-slate-950/60 border border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <button
                     type="button"
-                    disabled={!part2.mainTeamSessionId}
-                    onClick={() => emitHost('host:part2_start_main_timer')}
-                    className="px-4 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-black text-sm inline-flex items-center gap-1.5"
+                    disabled={
+                      !part2.mainTeamSessionId ||
+                      part2.stage !== 'IDLE' ||
+                      (!part2.starActive && part2MainHasUsedStar)
+                    }
+                    onClick={() => emitHost('host:part2_toggle_star')}
+                    className={`px-4 py-2.5 rounded-xl border-2 font-black text-xs sm:text-sm inline-flex items-center gap-2 transition-all disabled:opacity-40 ${
+                      part2.starActive
+                        ? 'bg-amber-400 border-yellow-100 text-slate-950 shadow-[0_0_25px_rgba(251,191,36,0.5)]'
+                        : 'bg-slate-900 border-amber-500/40 text-amber-300 hover:bg-amber-500/10'
+                    }`}
                   >
-                    <Play className="w-4 h-4 fill-slate-950" />
-                    Bắt đầu 15s (Đội chính)
+                    <Star className={`w-4 h-4 ${part2.starActive ? 'fill-slate-950' : ''}`} />
+                    {part2.starActive
+                      ? '⭐ ĐANG BẬT NGÔI SAO HY VỌNG'
+                      : part2MainHasUsedStar
+                      ? 'Đội này đã dùng Ngôi sao hy vọng'
+                      : part2.stage !== 'IDLE'
+                      ? 'Đã khóa đặt Sao (Đang thi câu này)'
+                      : 'Đặt Ngôi sao hy vọng (Trước khi mở đề)'}
                   </button>
 
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!part2.mainTeamSessionId || part2.stage === 'MAIN_READING'}
+                      onClick={() => {
+                        unlockAudio();
+                        emitHost('host:part2_open_question');
+                      }}
+                      title="Khóa đặt Sao hy vọng và hiện trạng thái ĐỌC ĐỀ / VIDEO trên OBS mà chưa trừ giây"
+                      className={`px-3.5 py-2.5 rounded-xl font-black text-xs inline-flex items-center gap-1.5 transition-all disabled:opacity-50 ${
+                        part2.stage === 'MAIN_READING'
+                          ? 'bg-teal-400 text-slate-950 ring-2 ring-teal-200'
+                          : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
+                      }`}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-slate-950" />
+                      {part2.stage === 'MAIN_READING'
+                        ? 'Đang Đọc đề / Chiếu video...'
+                        : '1. Mở đề / Chiếu video [V]'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!part2.mainTeamSessionId}
+                      onClick={() => {
+                        unlockAudio();
+                        emitHost('host:part2_start_main_timer', { durationSec: 15 });
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-lg shadow-sky-500/20"
+                    >
+                      <Play className="w-4 h-4 fill-slate-950" />
+                      2. Đếm 15s [Space]
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!part2.mainTeamSessionId}
+                      onClick={() => {
+                        unlockAudio();
+                        emitHost('host:part2_start_main_timer', { durationSec: 20 });
+                      }}
+                      title="Đếm ngược 20 giây cho câu dài / câu có video"
+                      className="px-2.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-sky-400/40 disabled:opacity-40 text-sky-300 font-black text-xs"
+                    >
+                      20s
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!part2.mainTeamSessionId}
+                      onClick={() => {
+                        unlockAudio();
+                        emitHost('host:part2_start_main_timer', { durationSec: 30 });
+                      }}
+                      title="Đếm ngược 30 giây cho câu dài / xem kèm video"
+                      className="px-2.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-sky-400/40 disabled:opacity-40 text-sky-300 font-black text-xs"
+                    >
+                      30s
+                    </button>
+
+                    {countdown.active && (
+                      <button
+                        type="button"
+                        onClick={() => emitHost('host:part2_extend_timer', { addSec: 10 })}
+                        title="Cộng thêm 10 giây vào đồng hồ đang chạy"
+                        className="px-2.5 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400 text-amber-300 font-black text-xs"
+                      >
+                        +10s
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800/80">
                   <button
                     type="button"
                     disabled={!part2.mainTeamSessionId}
                     onClick={() => emitHost('host:part2_main_judge', { outcome: 'correct' })}
-                    className="px-4 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-sm inline-flex items-center gap-1.5"
+                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black text-sm inline-flex items-center gap-1.5"
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     Chính ĐÚNG (+
@@ -788,7 +879,7 @@ export default function HostView() {
                     type="button"
                     disabled={!part2.mainTeamSessionId}
                     onClick={() => emitHost('host:part2_main_judge', { outcome: 'wrong' })}
-                    className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-black text-sm inline-flex items-center gap-1.5"
+                    className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-black text-sm inline-flex items-center gap-1.5"
                   >
                     <XCircle className="w-4 h-4" />
                     Chính SAI{part2.starActive ? ` (-${part2.currentBasePoints}đ)` : ''} → Cướp 5s
@@ -1135,12 +1226,13 @@ export default function HostView() {
           <section className="rounded-3xl bg-slate-900 border border-purple-500/40 p-5 shadow-xl space-y-4">
             <div className="flex items-center gap-2">
               <Layers className="w-5 h-5 text-purple-400" />
-              <h2 className="text-base font-black text-white">Trình Chiếu OBS Studio (1920×1080)</h2>
+              <h2 className="text-base font-black text-white">Trình Chiếu OBS Studio (Chuẩn 4K Siêu Nét)</h2>
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              Trong OBS chọn <strong>Sources → Browser</strong>, dán 1 trong các link dưới đây (nền <strong>trong suốt</strong> đè trực tiếp lên Slide/Video) và tick{' '}
-              <strong className="text-purple-300">Control audio via OBS</strong>.
+              Trong OBS chọn <strong>Sources → Browser</strong>, nhập{' '}
+              <strong className="text-amber-300">Width: 3840 · Height: 2160</strong> rồi chuột phải vào khung chọn{' '}
+              <strong className="text-emerald-300">Transform → Fit to screen</strong> để chữ sắc nét 4K Retina tuyệt đối không bị bể hình.
             </p>
 
             <div className="space-y-2">
